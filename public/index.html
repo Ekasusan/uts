@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Dashboard Pariwisata Lombok Tengah</title>
+
+<!-- Chart.js -->
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+<style>
+/* styling sederhana namun rapi */
+body {
+  margin: 0;
+  font-family: 'Poppins', sans-serif;
+  background: #f4f6f9;
+  transition: 0.3s;
+}
+.dark-mode { background: #1b1d21; color: white; }
+header {
+  background: linear-gradient(90deg,#007bff,#00c6ff);
+  color: white;
+  padding: 18px 32px;
+  display:flex;align-items:center;justify-content:space-between;
+  box-shadow:0 4px 10px rgba(0,0,0,0.08);
+}
+header h1 { margin:0; font-size:20px; font-weight:600; }
+header .controls { display:flex; gap:10px; align-items:center; }
+header button { padding:8px 12px; border-radius:8px; border:none; cursor:pointer; font-weight:600; }
+.container { padding:22px; max-width:1200px; margin:0 auto; }
+.card { background:white; padding:18px; margin-bottom:18px; border-radius:12px; box-shadow:0 6px 16px rgba(10,20,40,0.06); }
+.dark-mode .card { background:#2b2d31; color:white; box-shadow:none; }
+#filters { display:flex; gap:12px; margin-bottom:16px; flex-wrap:wrap; }
+#filters input, #filters select { padding:8px 10px; border-radius:8px; border:1px solid #d8d8d8; min-width:180px; }
+.table-container { overflow:auto; max-height:320px; }
+table { width:100%; border-collapse:collapse; }
+th, td { padding:10px 12px; border-bottom:1px solid #eee; text-align:left; }
+th { background:#007bff; color:white; position:sticky; top:0; }
+.dark-mode th { background:#00aaff; }
+.chart-box { width:100%; height:360px; }
+#errorBox { color:#a94442; background:#f2dede; padding:10px; border-radius:8px; margin-bottom:12px; display:none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>📊 Dashboard Pariwisata — Lombok Tengah</h1>
+  <div class="controls">
+    <button id="toggleDark">Mode Gelap</button>
+  </div>
+</header>
+
+<div class="container">
+  <div id="errorBox"></div>
+
+  <div id="filters" class="card">
+    <input type="text" id="search" placeholder="Cari nama destinasi..." />
+    <select id="filterTipe"><option value="">Semua Tipe</option></select>
+    <select id="filterKecamatan"><option value="">Semua Kecamatan</option></select>
+    <button id="resetFilters">Reset</button>
+  </div>
+
+  <div class="card">
+    <h3>📍 Daftar Destinasi (Preview)</h3>
+    <div class="table-container">
+      <table id="tabelDestinasi">
+        <thead>
+          <tr><th>Nama</th><th>Kecamatan</th><th>Tipe</th><th>Pengunjung</th></tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>📊 Jumlah Destinasi per Kecamatan</h3>
+    <canvas id="chartKecamatan" class="chart-box"></canvas>
+  </div>
+
+  <div class="card">
+    <h3>⭐ Top 5 Destinasi Terpopuler</h3>
+    <canvas id="chartTop" class="chart-box"></canvas>
+  </div>
+
+  <div class="card">
+    <h3>🧭 Komposisi Tipe Destinasi</h3>
+    <canvas id="chartTipe" class="chart-box"></canvas>
+  </div>
+</div>
+
+<script>
+/*
+  Robust dashboard script:
+  - menangani error fetch
+  - konversi 'pengunjung' ke number aman
+  - build filter options dinamis
+  - safe destroy/recreate Chart.js instances
+  - kesalahan ditampilkan di #errorBox
+*/
+
+let allData = [];
+let charts = { kec: null, top: null, tipe: null };
+
+const $ = sel => document.querySelector(sel);
+const showError = (msg) => {
+  const el = $('#errorBox');
+  el.style.display = msg ? 'block' : 'none';
+  el.textContent = msg || '';
+  console.error('Dashboard error:', msg);
+};
+
+// util to to-number safely
+function toNumber(v){
+  if (v === null || v === undefined) return 0;
+  const n = Number(String(v).replace(/[^\d.-]/g,''));
+  return Number.isFinite(n) ? n : 0;
+}
+
+// create options for filters dynamically
+function populateFilters(data){
+  const tipeSet = new Set();
+  const kecSet = new Set();
+  data.forEach(r => {
+    if (r.tipe) tipeSet.add(r.tipe);
+    if (r.kecamatan) kecSet.add(r.kecamatan);
+  });
+  const tipeSel = $('#filterTipe');
+  const kecSel = $('#filterKecamatan');
+  // clear (but keep first default option)
+  tipeSel.innerHTML = '<option value=\"\">Semua Tipe</option>';
+  kecSel.innerHTML = '<option value=\"\">Semua Kecamatan</option>';
+  [...tipeSet].sort().forEach(t => tipeSel.insertAdjacentHTML('beforeend', `<option value="${t}">${t}</option>`));
+  [...kecSet].sort().forEach(k => kecSel.insertAdjacentHTML('beforeend', `<option value="${k}">${k}</option>`));
+}
+
+// render table safely
+function renderTable(data){
+  const tbody = $('#tabelDestinasi tbody');
+  tbody.innerHTML = '';
+  if (!data.length) {
+    tbody.innerHTML = '<tr><td colspan="4">Tidak ada data</td></tr>';
+    return;
+  }
+  data.forEach(r => {
+    tbody.insertAdjacentHTML('beforeend',
+      `<tr>
+        <td>${r.nama ?? ''}</td>
+        <td>${r.kecamatan ?? ''}</td>
+        <td>${r.tipe ?? ''}</td>
+        <td>${toNumber(r.pengunjung).toLocaleString()}</td>
+      </tr>`
+    );
+  });
+}
+
+// chart helpers: destroy if exists
+function destroyChart(c) { if (c && typeof c.destroy === 'function') c.destroy(); }
+
+// render charts
+function renderCharts(data){
+  // kecamatan counts
+  const kec = {};
+  data.forEach(r => { const k = r.kecamatan || 'Unknown'; kec[k] = (kec[k]||0)+1; });
+
+  // kec chart
+  destroyChart(charts.kec);
+  charts.kec = new Chart($('#chartKecamatan'), {
+    type: 'bar',
+    data: { labels: Object.keys(kec), datasets: [{ label:'Jumlah Destinasi', data: Object.values(kec) }] },
+    options: { responsive:true, plugins:{legend:{display:false}} }
+  });
+
+  // top 5 by pengunjung (ensure numeric)
+  const topArr = [...data].map(r => ({...r, peng: toNumber(r.pengunjung)}))
+    .sort((a,b) => b.peng - a.peng).slice(0,5);
+  destroyChart(charts.top);
+  charts.top = new Chart($('#chartTop'), {
+    type:'bar',
+    data: { labels: topArr.map(x=>x.nama), datasets: [{ label:'Pengunjung', data: topArr.map(x=>x.peng) }] },
+    options: { responsive:true }
+  });
+
+  // tipe pie
+  const tipeCount = {};
+  data.forEach(r => { const t = r.tipe || 'Lainnya'; tipeCount[t] = (tipeCount[t]||0)+1; });
+  destroyChart(charts.tipe);
+  charts.tipe = new Chart($('#chartTipe'), {
+    type:'pie',
+    data: { labels: Object.keys(tipeCount), datasets: [{ data: Object.values(tipeCount) }] },
+    options: { responsive:true }
+  });
+}
+
+// apply filters and re-render
+function applyFilters(){
+  const q = ($('#search').value || '').trim().toLowerCase();
+  const tipe = $('#filterTipe').value || '';
+  const kec = $('#filterKecamatan').value || '';
+  const filtered = allData.filter(r => {
+    const nameOk = !q || (r.nama || '').toLowerCase().includes(q);
+    const tipeOk = !tipe || (r.tipe === tipe);
+    const kecOk = !kec || (r.kecamatan === kec);
+    return nameOk && tipeOk && kecOk;
+  });
+  renderTable(filtered);
+  renderCharts(filtered);
+}
+
+// fetch and init
+async function init(){
+  try{
+    showError(''); // clear
+    const res = await fetch('/api/destinasi', {cache:'no-store'});
+    if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`);
+    const data = await res.json();
+    if (!Array.isArray(data)) throw new Error('Response bukan array JSON');
+    // normalize data: ensure fields exist and pengunjung numeric
+    allData = data.map(r => ({
+      nama: r.nama ?? r.Nama ?? r.nama_tempat ?? '',
+      kecamatan: r.kecamatan ?? r.Kecamatan ?? r.kec ?? '',
+      tipe: r.tipe ?? r.Tipe ?? r.kategori ?? '',
+      pengunjung: toNumber(r.pengunjung ?? r.Pengunjung ?? r.jumlah_pengunjung ?? 0)
+    }));
+    // debug log
+    console.log('Loaded destinasi, rows=', allData.length);
+    populateFilters(allData);
+    renderTable(allData);
+    renderCharts(allData);
+  } catch(err){
+    showError('Gagal memuat data: ' + err.message);
+  }
+}
+
+// events
+document.getElementById('search').addEventListener('input', applyFilters);
+document.getElementById('filterTipe').addEventListener('change', applyFilters);
+document.getElementById('filterKecamatan').addEventListener('change', applyFilters);
+document.getElementById('resetFilters').addEventListener('click', () => {
+  $('#search').value=''; $('#filterTipe').value=''; $('#filterKecamatan').value=''; applyFilters();
+});
+document.getElementById('toggleDark').addEventListener('click', ()=> document.body.classList.toggle('dark-mode'));
+
+// init on load
+init();
+</script>
+</body>
+</html>
